@@ -82,8 +82,41 @@ def duration(path):
     return float(json.loads(out)["format"]["duration"])
 
 
-def save_video(client, res, path):
+def find_video(res):
     video = getattr(res, "output_video", None)
+    if video is not None:
+        return video
+    for step in reversed(getattr(res, "steps", None) or []):
+        if getattr(step, "type", None) != "model_output":
+            continue
+        for item in reversed(getattr(step, "content", None) or []):
+            if getattr(item, "type", None) == "video":
+                return item
+    return None
+
+
+def run_interaction(client, kwargs, max_minutes=20):
+    """Start the interaction in the background and poll until it finishes."""
+    res = client.interactions.create(background=True, timeout=120, **kwargs)
+    print(f"  interaction {res.id}: {res.status}", flush=True)
+    start = time.time()
+    while res.status in ("in_progress", "queued", "idle"):
+        if time.time() - start > max_minutes * 60:
+            try:
+                client.interactions.cancel(res.id)
+            except Exception:
+                pass
+            sys.exit(f"Interaction {res.id} still {res.status} after {max_minutes} min.")
+        time.sleep(10)
+        res = client.interactions.get(res.id, timeout=60)
+        print(f"  {int(time.time() - start)}s: {res.status}", flush=True)
+    if res.status != "completed":
+        sys.exit(f"Interaction ended with status {res.status}:\n{res}")
+    return res
+
+
+def save_video(client, res, path):
+    video = find_video(res)
     if video is None:
         sys.exit(f"No video in response (possibly filtered):\n{res}")
     data = getattr(video, "data", None)
@@ -137,7 +170,7 @@ def main():
         kwargs = dict(model=MODEL, input=prompt, response_format=RESPONSE_FORMAT)
         if prev_id:
             kwargs["previous_interaction_id"] = prev_id
-        res = client.interactions.create(**kwargs)
+        res = run_interaction(client, kwargs)
         prev_id = res.id
         path = f"{OUT}/turn{i}.mp4"
         save_video(client, res, path)
