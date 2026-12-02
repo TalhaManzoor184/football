@@ -26,7 +26,7 @@ from google import genai
 from google.genai import types
 
 MODEL = os.environ.get("VEO_MODEL", "veo-3.1-generate-preview")
-POLL_SECONDS = 10
+POLL_SECONDS = 10  # seconds between status checks
 
 STYLE = (
     "Vertical 9:16, photoreal, cinematic sports broadcast look, golden afternoon "
