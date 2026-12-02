@@ -1,32 +1,40 @@
 """
-30-second vertical (9:16) cinematic football reel with the Gemini API (Veo 3.1).
+30-second vertical (9:16) cinematic football reel with the Gemini API.
+
+Google shut down the Veo 3.1 preview models on the Gemini API (Oct 2026); video
+generation there now runs on Gemini Omni Flash through the Interactions API.
 
 How it works
-  1. Generates an 8 s opening clip (9:16, 720p, with native audio).
-  2. Extends it 3 times (+7 s each) so the shot stays continuous -> ~29 s.
-     Veo extension only accepts 720p Veo videos, so the whole chain is 720p.
-  3. Saves every stage plus the final file: football_reel_final.mp4
+  1. Turn 1 generates the opening shot (9:16, with native audio).
+  2. Follow-up turns (previous_interaction_id) continue the same scene, so the
+     characters and stadium stay consistent.
+  3. The result is stitched/trimmed to 30 s with ffmpeg:
+       output/football_reel_final.mp4
 
 Setup
-  pip install -U google-genai
-  export GEMINI_API_KEY="your-key"          # Windows: set GEMINI_API_KEY=your-key
+  pip install -U google-genai      (ffmpeg must be installed)
+  export GEMINI_API_KEY="your-key"
   python football_reel_veo.py
 
-Notes
-  - Veo is a paid model on the Gemini API (needs billing on the key's project).
-  - Override the model with VEO_MODEL if Google renames it, e.g.
-    VEO_MODEL=veo-3.1-fast-generate-preview  (cheaper, a bit lower quality)
+Env overrides
+  VIDEO_MODEL   default gemini-omni-1.1-flash
+  RESOLUTION    default 720p  (1080p / 4k are upscaled)
+  TARGET_SECONDS default 30
 """
 
+import base64
+import json
 import os
+import subprocess
 import sys
 import time
 
 from google import genai
-from google.genai import types
 
-MODEL = os.environ.get("VEO_MODEL", "veo-3.1-generate-preview")
-POLL_SECONDS = 10  # seconds between status checks
+MODEL = os.environ.get("VIDEO_MODEL", "gemini-omni-1.1-flash")
+RESOLUTION = os.environ.get("RESOLUTION", "720p")
+TARGET = float(os.environ.get("TARGET_SECONDS", "30"))
+OUT = "output"
 
 STYLE = (
     "Vertical 9:16, photoreal, cinematic sports broadcast look, golden afternoon "
@@ -39,86 +47,113 @@ STYLE = (
     "Audio: upbeat driving energetic sports music, loud crowd cheering and chanting."
 )
 
-# Stage 1 = 8 s base clip, stages 2-4 = 7 s extensions each.
 STAGES = [
-    "Aerial drone shot sweeping down over the packed stadium, crowd roaring and flags "
-    "waving, then diving toward the pitch where the girl in the red number 10 jersey "
-    "receives the ball and starts dribbling fast down the wing.",
+    f"{STYLE}\n\nAerial drone shot sweeping down over the packed stadium, crowd roaring "
+    "and flags waving, then diving toward the pitch where the girl in the red number 10 "
+    "jersey receives the ball and starts dribbling fast down the wing.",
 
-    "Low tracking shot running alongside the girl in red as she dribbles at full speed, "
-    "grass spraying from her boots, quick close-ups of her focused face and feet; she "
-    "cuts inside past a defender with a sharp skill move, handheld whip-pan, fans rising "
-    "to their feet.",
+    "Continue the scene: low tracking shot running alongside the girl in red as she "
+    "dribbles at full speed, grass spraying from her boots, quick close-ups of her focused "
+    "face and feet; she cuts inside past a defender with a sharp skill move, handheld "
+    "whip-pan, fans rising to their feet. Keep the upbeat music and crowd noise.",
 
-    "Slow-motion close-up as she plants her foot and strikes a powerful shot toward the "
-    "top corner, the ball compressing on her boot, then the camera behind the goal: the "
-    "goalkeeper in yellow launches a spectacular full-stretch dive and tips the ball away "
-    "with his fingertips, net shaking, huge crowd roar.",
+    "Continue the scene: slow-motion close-up as she strikes a powerful shot toward the "
+    "top corner, then the camera behind the goal: the goalkeeper in yellow launches a "
+    "spectacular full-stretch dive and tips the ball away with his fingertips, net shaking, "
+    "huge crowd roar.",
 
-    "The crowd erupts, fans jumping and shouting, sweeping crane shot of the roaring "
-    "stadium; the girl in red puts her hands on her head, then smiles and applauds the "
-    "keeper as he gets up; final epic wide shot of the stadium.",
+    "Continue the scene: the crowd erupts, fans jumping and shouting, sweeping crane shot "
+    "of the roaring stadium; the girl in red puts her hands on her head, then smiles and "
+    "applauds the keeper; final epic wide shot. Music builds to a big finish.",
 ]
 
-
-def wait(client, operation, label):
-    print(f"[{label}] generating", end="", flush=True)
-    while not operation.done:
-        time.sleep(POLL_SECONDS)
-        print(".", end="", flush=True)
-        operation = client.operations.get(operation)
-    print(" done")
-    if operation.error:
-        sys.exit(f"[{label}] failed: {operation.error}")
-    resp = operation.response
-    if not resp or not resp.generated_videos:
-        sys.exit(f"[{label}] returned no video (it may have been filtered). "
-                 f"Try rewording that stage's prompt.")
-    return resp.generated_videos[0].video
+RESPONSE_FORMAT = {
+    "type": "video",
+    "aspect_ratio": "9:16",
+    "resolution": RESOLUTION,
+    "delivery": "uri",
+}
 
 
-def save(client, video, path):
-    client.files.download(file=video)
-    video.save(path)
-    print(f"  saved {path}")
+def duration(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "json", path], capture_output=True, text=True, check=True).stdout
+    return float(json.loads(out)["format"]["duration"])
+
+
+def save_video(client, res, path):
+    video = getattr(res, "output_video", None)
+    if video is None:
+        sys.exit(f"No video in response (possibly filtered):\n{res}")
+    data = getattr(video, "data", None)
+    uri = getattr(video, "uri", None)
+    if data:
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(data) if isinstance(data, str) else data)
+    elif uri:
+        name = "files/" + uri.split("/")[-1].split("?")[0].split(":")[0]
+        for _ in range(180):  # up to ~15 min
+            state = client.files.get(name=name).state.name
+            if state == "ACTIVE":
+                break
+            if state == "FAILED":
+                sys.exit(f"Video file {name} failed to process.")
+            time.sleep(5)
+        content = client.files.download(file=uri)
+        with open(path, "wb") as f:
+            f.write(content)
+    else:
+        sys.exit(f"Video has neither data nor uri:\n{video}")
+    print(f"  saved {path} ({duration(path):.1f}s)")
 
 
 def main():
-    os.makedirs("output", exist_ok=True)
     if not os.environ.get("GEMINI_API_KEY"):
         sys.exit("Set GEMINI_API_KEY first.")
+    os.makedirs(OUT, exist_ok=True)
     client = genai.Client()
 
-    # Stage 1: base clip
-    op = client.models.generate_videos(
-        model=MODEL,
-        prompt=f"{STYLE}\n\n{STAGES[0]}",
-        config=types.GenerateVideosConfig(
-            aspect_ratio="9:16",
-            resolution="720p",
-            number_of_videos=1,
-            person_generation="allow_all",
-        ),
-    )
-    video = wait(client, op, "stage 1/4")
-    save(client, video, "output/stage1.mp4")
+    paths, prev_id = [], None
+    for i, prompt in enumerate(STAGES, start=1):
+        print(f"[turn {i}/{len(STAGES)}] generating...", flush=True)
+        kwargs = dict(model=MODEL, input=prompt, response_format=RESPONSE_FORMAT)
+        if prev_id:
+            kwargs["previous_interaction_id"] = prev_id
+        res = client.interactions.create(**kwargs)
+        prev_id = res.id
+        path = f"{OUT}/turn{i}.mp4"
+        save_video(client, res, path)
+        paths.append(path)
+        # An extended video already contains the earlier footage; stop once long enough.
+        if duration(path) >= TARGET:
+            break
 
-    # Stages 2-4: extend the same video so it stays one continuous take
-    for i, action in enumerate(STAGES[1:], start=2):
-        op = client.models.generate_videos(
-            model=MODEL,
-            video=video,
-            prompt=f"{STYLE}\n\nContinue the scene: {action}",
-            config=types.GenerateVideosConfig(
-                resolution="720p",
-                number_of_videos=1,
-            ),
-        )
-        video = wait(client, op, f"stage {i}/4")
-        save(client, video, f"output/stage{i}.mp4")
-
-    save(client, video, "output/football_reel_final.mp4")
-    print("\nFinished: football_reel_final.mp4 (~29 s, 9:16, with audio)")
+    durs = [duration(p) for p in paths]
+    final = f"{OUT}/football_reel_final.mp4"
+    vf = ("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+          "fps=30,format=yuv420p")
+    if len(paths) > 1 and durs[-1] < durs[0] + 2:
+        # Each turn returned only the new part: join them in order.
+        with open(f"{OUT}/list.txt", "w") as f:
+            f.writelines(f"file '{os.path.basename(p)}'\n" for p in paths)
+        inputs = []
+        for p in paths:
+            inputs += ["-i", p]
+        n = len(paths)
+        chain = "".join(f"[{k}:v]{vf}[v{k}];" for k in range(n))
+        chain += "".join(f"[v{k}][{k}:a]" for k in range(n))
+        chain += f"concat=n={n}:v=1:a=1[v][a]"
+        cmd = ["ffmpeg", "-y", *inputs, "-filter_complex", chain,
+               "-map", "[v]", "-map", "[a]"]
+    else:
+        # The last turn is the full continuous video.
+        cmd = ["ffmpeg", "-y", "-i", paths[-1], "-vf", vf]
+    cmd += ["-t", str(TARGET), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", final + ".tmp.mp4"]
+    subprocess.run(cmd, check=True)
+    os.replace(final + ".tmp.mp4", final)
+    print(f"\nFinished: {final} ({duration(final):.1f}s, 1080x1920, with audio)")
 
 
 if __name__ == "__main__":

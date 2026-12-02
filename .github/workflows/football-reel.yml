@@ -1,11 +1,11 @@
-name: Generate football reel (Veo)
+name: Generate football reel (Gemini)
 
 on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Veo model"
-        default: "veo-3.1-generate-preview"
+        description: "Video model"
+        default: "gemini-omni-1.1-flash"
         required: false
   push:
     branches: [main]
@@ -32,7 +32,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install
-        run: pip install -U google-genai
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -U google-genai
 
       - name: Check secret
         env:
@@ -46,7 +48,7 @@ jobs:
       - name: Generate reel
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          VEO_MODEL: ${{ github.event.inputs.model || 'veo-3.1-generate-preview' }}
+          VIDEO_MODEL: ${{ github.event.inputs.model || 'gemini-omni-1.1-flash' }}
         run: python football_reel_veo.py
 
       - name: Upload artifact
