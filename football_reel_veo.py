@@ -112,7 +112,24 @@ def main():
     if not os.environ.get("GEMINI_API_KEY"):
         sys.exit("Set GEMINI_API_KEY first.")
     os.makedirs(OUT, exist_ok=True)
-    client = genai.Client()
+    client = genai.Client(http_options={"api_version": "v1beta"})
+
+    # Show which video-capable models this key can use.
+    names = []
+    try:
+        for m in client.models.list():
+            n = m.name.split("/")[-1]
+            if any(k in n for k in ("omni", "veo", "video")):
+                names.append(n)
+    except Exception as e:  # listing is only diagnostic
+        print("Could not list models:", e)
+    print("Video models for this key:", names or "none found")
+    global MODEL
+    if names and MODEL not in names and "VIDEO_MODEL_STRICT" not in os.environ:
+        pick = next((n for n in names if "omni" in n), None) or next(
+            (n for n in names if "veo" in n), names[0])
+        print(f"'{MODEL}' not available, using '{pick}'")
+        MODEL = pick
 
     paths, prev_id = [], None
     for i, prompt in enumerate(STAGES, start=1):
