@@ -1,0 +1,66 @@
+name: Generate football reel (Veo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Veo model"
+        default: "veo-3.1-generate-preview"
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - "football_reel_veo.py"
+      - ".github/workflows/football-reel.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: football-reel
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -U google-genai
+
+      - name: Check secret
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY secret is missing. Add it in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Generate reel
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VEO_MODEL: ${{ github.event.inputs.model || 'veo-3.1-generate-preview' }}
+        run: python football_reel_veo.py
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: football-reel
+          path: output/*.mp4
+          if-no-files-found: warn
+
+      - name: Commit video to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add output/*.mp4
+          git commit -m "Add generated football reel [skip ci]" || echo "nothing to commit"
+          git push
